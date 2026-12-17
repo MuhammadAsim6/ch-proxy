@@ -21,6 +21,8 @@ jobs:
           go-version-file: go.mod
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with:
-          version: v1.64.2
+          version: v2.16.0
+          # Build the linter with the runner's Go so it can read our go.mod (go 1.27.5).
+          install-mode: goinstall

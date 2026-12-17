@@ -1,7 +1,7 @@
+version: "2"
 run:
-  timeout: 3m
+  timeout: 5m
   tests: false
-
 linters:
   enable:
     - asasalint
@@ -16,29 +16,22 @@ linters:
     - dupl
     - dupword
     - durationcheck
-    - errcheck
     - errchkjson
     - errname
     - errorlint
     - exhaustive
     - exptostd
-    - forcetypeassert
     - fatcontext
+    - forcetypeassert
     - gochecknoinits
-    - goconst
     - gocritic
     - gocyclo
-    - gofmt
     - goheader
-    - goimports
     - gomoddirectives
     - gomodguard
     - goprintffuncname
     - gosec
-    - gosimple
-    - govet
     - importas
-    - ineffassign
     - makezero
     - misspell
     - nakedret
@@ -50,31 +43,52 @@ linters:
     - testpackage
     - thelper
     - tparallel
-    - typecheck
-    - unused
     - wastedassign
     - whitespace
   disable:
-    # Should be readded in the future with a dedicated PR to do the fix
-    - funlen
-    - gocognit
-    - gofumpt
-    - nestif
-    - nolintlint
-    - revive
-    - staticcheck
-    - stylecheck
-    - unconvert
-    - unparam
-
-    # Disabled with a reason
     - canonicalheader # Clickhouse uses non-canonical header
     - depguard # Way too spammy and forces whitelist of all imports
+    # Should be readded in the future with a dedicated PR to do the fix
+    - funlen
+    # Disabled with a reason
+    - goconst # v2 reports repeated Prometheus label names; not worth constants in a fork of upstream code
     - gochecknoglobals # incompatible with the way we define our flags currently
+    - gocognit
+    - nestif
     - noctx # disabled because we do not plan to distribute this code as a library
+    - nolintlint
     - prealloc # we are not after some perf
+    - revive
+    - staticcheck
     - tagliatelle # disabled because we are dependant on external API that do not follow the right naming
-linters-settings:
-  gosec:
-    excludes:
-      - G115 # Unsafe cast of ints. Needs to be looked at by a dedicated PR
+    - unconvert
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        - G115
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - durationcheck
+        path: config/types.go # intentional: multiplies a parsed number by a unit
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
