@@ -31,7 +31,6 @@ import (
 
 var nbHeavyRequestsInflight int64 = 0
 var nbRequestsInflight int64 = 0
-var totalNbOfRequests uint64 = 0
 var shouldStop uint64 = 0
 
 const max_concurrent_goroutines = 256
@@ -411,7 +410,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			expStatusCode: http.StatusTooManyRequests,
 			f: func(p *reverseProxy) *http.Response {
 				p.clusters["cluster"].users["web"].maxConcurrentQueries = 1
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -422,7 +421,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			expStatusCode: http.StatusTooManyRequests,
 			f: func(p *reverseProxy) *http.Response {
 				p.clusters["cluster"].users["web"].reqPerMin = -1
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -465,7 +464,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			expStatusCode: http.StatusTooManyRequests,
 			f: func(p *reverseProxy) *http.Response {
 				p.users[defaultUsername].maxConcurrentQueries = 1
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -476,7 +475,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			expStatusCode: http.StatusTooManyRequests,
 			f: func(p *reverseProxy) *http.Response {
 				p.users[defaultUsername].reqPerMin = -1
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -488,7 +487,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			f: func(p *reverseProxy) *http.Response {
 				p.users[defaultUsername].maxConcurrentQueries = 1
 				p.users[defaultUsername].queueCh = make(chan struct{}, 2)
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -500,7 +499,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			f: func(p *reverseProxy) *http.Response {
 				p.users[defaultUsername].maxConcurrentQueries = 1
 				p.clusters["cluster"].users["web"].queueCh = make(chan struct{}, 2)
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeRequest(p)
 			},
 		},
@@ -523,17 +522,14 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 			expResponse:   fmt.Sprintf("limits for user \"%s\" are exceeded: max_concurrent_queries limit: 1", defaultUsername),
 			expStatusCode: http.StatusTooManyRequests,
 			f: func(p *reverseProxy) *http.Response {
-				p.users[defaultUsername].maxConcurrentQueries = 1
-				p.users[defaultUsername].queueCh = make(chan struct{}, 1)
-				// we don't wait the requests to be handled by the fakeServer because one of them will be enqueued and not handled
-				// this is why we handle this part manually
-				nbRequest := atomic.LoadUint64(&totalNbOfRequests)
-				runHeavyRequestInGoroutine(p, 2, false)
-				counter := 0
-				for atomic.LoadUint64(&totalNbOfRequests) < nbRequest+2 && counter < 200 {
-					time.Sleep(1 * time.Millisecond)
-					counter++
-				}
+				u := p.users[defaultUsername]
+				u.maxConcurrentQueries = 1
+				u.queueCh = make(chan struct{}, 1)
+
+				// Occupy both slots before sending the request that should overflow.
+				u.queryCounter.inc()
+				defer u.queryCounter.dec()
+				u.queueCh <- struct{}{}
 				return makeRequest(p)
 			},
 		},
@@ -765,7 +761,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 					rate.Limit(1), 5)
 				p.users[defaultUsername].queueCh = make(chan struct{}, 2)
 				p.users[defaultUsername].maxQueueTime = 10 * time.Second
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeHeavyRequest(p, time.Millisecond*200)
 			},
 		},
@@ -780,7 +776,7 @@ func TestReverseProxy_ServeHTTP1(t *testing.T) {
 					rate.Limit(1), 5)
 				p.clusters["cluster"].users["web"].queueCh = make(chan struct{}, 2)
 				p.clusters["cluster"].users["web"].maxQueueTime = 10 * time.Second
-				runHeavyRequestInGoroutine(p, 1, true)
+				runHeavyRequestInGoroutine(p, 1)
 				return makeHeavyRequest(p, time.Millisecond*200)
 			},
 		},
@@ -1154,7 +1150,6 @@ func (tcn *testCloseNotifier) CloseNotify() <-chan bool {
 }
 
 func makeCustomRequest(p *reverseProxy, req *http.Request) *http.Response {
-	atomic.AddUint64(&totalNbOfRequests, 1)
 	rw := httptest.NewRecorder()
 	cn := &testCloseNotifier{rw}
 	p.ServeHTTP(cn, req)
@@ -1300,7 +1295,7 @@ func TestCalcQueryParamsHash(t *testing.T) {
 
 // this function runs an number of heavyRequests using goroutines
 // then waits that all the requests are currently handled by the fakeServer
-func runHeavyRequestInGoroutine(p *reverseProxy, nbHeavyRequest int64, shouldWait bool) {
+func runHeavyRequestInGoroutine(p *reverseProxy, nbHeavyRequest int64) {
 	atomic.StoreInt64(&nbHeavyRequestsInflight, 0)
 	for i := 0; i < int(nbHeavyRequest); i++ {
 		go makeHeavyRequest(p, heavyRequestDuration)
@@ -1308,7 +1303,7 @@ func runHeavyRequestInGoroutine(p *reverseProxy, nbHeavyRequest int64, shouldWai
 	counter := 0
 	//we wait up to 200 msec for the requests to be handled by the fakeServer because
 	// the code on github actions can be very slow
-	for shouldWait && atomic.LoadInt64(&nbHeavyRequestsInflight) < nbHeavyRequest && counter < 200 {
+	for atomic.LoadInt64(&nbHeavyRequestsInflight) < nbHeavyRequest && counter < 200 {
 		time.Sleep(time.Millisecond)
 		counter++
 	}
