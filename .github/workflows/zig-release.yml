@@ -1,0 +1,85 @@
+name: zig-release
+
+# Our release pipeline. Replaces upstream's GoReleaser + Docker Hub release.
+# Trigger: pushing a tag such as v1.30.0-zig.1.
+# Order: test -> govulncheck -> build -> scan (fails the run) -> package -> GitHub Release.
+on:
+  push:
+    tags:
+      - 'v*-zig.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Install syft and grype (pinned)
+        run: |
+          go install github.com/anchore/syft/cmd/syft@v1.57.2
+          go install github.com/anchore/grype/cmd/grype@v0.122.1
+
+      - name: Build static linux/amd64 binary
+        run: |
+          mkdir -p dist/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -mod=readonly \
+            -ldflags "-X main.buildTime=$(date -u '+%Y-%m-%d_%H:%M:%S') -X main.buildRevision=${GITHUB_SHA} -X main.buildTag=${TAG}" \
+            -o dist/bin/chproxy .
+          dist/bin/chproxy -version | tee dist/version.txt
+          grep -F "ver. ${TAG}," dist/version.txt
+          grep -F "rev. ${GITHUB_SHA}," dist/version.txt
+
+      - name: Scan the binary (fails on fixable High or Critical)
+        run: |
+          grype dir:dist/bin -o table
+          grype dir:dist/bin --only-fixed --fail-on high
+
+      - name: SBOM
+        run: |
+          VER="${TAG#v}"
+          syft dir:dist/bin -o "spdx-json=dist/chproxy_${VER}_sbom.spdx.json"
+
+      - name: Package and checksum
+        run: |
+          VER="${TAG#v}"
+          mkdir -p dist/pkg
+          cp dist/bin/chproxy dist/pkg/chproxy
+          cp release/Dockerfile dist/pkg/Dockerfile
+          cp /etc/ssl/certs/ca-certificates.crt dist/pkg/ca-certificates.crt
+          cp LICENSE dist/pkg/LICENSE
+          tar -C dist/pkg --owner=0 --group=0 --numeric-owner \
+            -czf "dist/chproxy_${VER}_linux_amd64.tar.gz" chproxy Dockerfile ca-certificates.crt LICENSE
+          cd dist
+          sha256sum "chproxy_${VER}_linux_amd64.tar.gz" "chproxy_${VER}_sbom.spdx.json" \
+            > "chproxy_${VER}_checksums.txt"
+          cat "chproxy_${VER}_checksums.txt"
+
+      - name: Create GitHub Release
+        run: |
+          VER="${TAG#v}"
+          gh release create "${TAG}" --verify-tag --title "${TAG}" --generate-notes \
+            "dist/chproxy_${VER}_linux_amd64.tar.gz" \
+            "dist/chproxy_${VER}_checksums.txt" \
+            "dist/chproxy_${VER}_sbom.spdx.json"
