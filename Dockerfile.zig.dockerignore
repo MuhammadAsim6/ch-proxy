@@ -1,0 +1,12 @@
+**
+!go.mod
+!go.sum
+!*.go
+!cache/*.go
+!chdecompressor/*.go
+!clients/*.go
+!config/*.go
+!global/**/*.go
+!internal/**/*.go
+!log/*.go
+**/*_test.go
